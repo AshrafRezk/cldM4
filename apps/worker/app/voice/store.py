@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS voice_numbers (
     tenant_id TEXT NOT NULL,
     script_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS voice_number_owners (
+    number TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    assigned_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS voice_sessions (
     id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -78,8 +83,8 @@ CREATE TABLE IF NOT EXISTS voice_replies (
 JSON_COLUMNS = ("definition", "answers", "turns", "commit_doc", "committed_ids")
 
 
-class NumberTaken(Exception):
-    """An inbound number is already routed to another tenant."""
+class NumberNotAssigned(Exception):
+    """The operator has not given this inbound number to this tenant."""
 
 
 class VoiceStore:
@@ -100,6 +105,7 @@ class VoiceStore:
                     conn.execute("PRAGMA journal_mode=WAL")
                     conn.executescript(SCHEMA)
                     _migrate(conn)
+                    conn.commit()  # its INSERT opened a transaction; the caller starts clean
                     self._ready = True
                 with conn:
                     yield conn
@@ -112,13 +118,14 @@ class VoiceStore:
         now = time.time()
         numbers = script.get("inbound_numbers") or []
         with self._db() as conn:
+            # One write transaction, so the operator CLI cannot take a number
+            # back between the check and the route.
+            conn.execute("BEGIN IMMEDIATE")
             for number in numbers:
-                owner = conn.execute(
-                    "SELECT tenant_id, script_id FROM voice_numbers WHERE number = ?", (number,)
-                ).fetchone()
+                # Unassigned and somebody else's look the same to the caller.
                 # Within a tenant the latest publish wins the number.
-                if owner and owner["tenant_id"] != tenant_id:
-                    raise NumberTaken(number)
+                if _number_owner(conn, number) != tenant_id:
+                    raise NumberNotAssigned(number)
             row = conn.execute(
                 "SELECT version FROM voice_scripts WHERE tenant_id = ? AND id = ?",
                 (tenant_id, script["id"]),
@@ -181,10 +188,40 @@ class VoiceStore:
             return None
         return row["tenant_id"], row["version"], json.loads(row["definition"])
 
-    def active_scripts(self) -> list[dict[str, Any]]:
+    # Number assignments (operator only: python -m app.dbtool) ------------------
+
+    def assign_number(self, number: str, tenant_id: str) -> str:
+        """Give a free number to a tenant. Returns whoever holds it now, which is
+        somebody else if it was not free: moving one takes an unassign first."""
         with self._db() as conn:
-            rows = conn.execute("SELECT definition FROM voice_scripts WHERE active = 1").fetchall()
-        return [json.loads(row["definition"]) for row in rows]
+            conn.execute(
+                "INSERT OR IGNORE INTO voice_number_owners (number, tenant_id, assigned_at) VALUES (?, ?, ?)",
+                (number, tenant_id, time.time()),
+            )
+            owner = _number_owner(conn, number)
+        assert owner is not None
+        return owner
+
+    def unassign_number(self, number: str) -> bool:
+        """Take a number back. New calls to it hang up from now on."""
+        with self._db() as conn:
+            removed = conn.execute("DELETE FROM voice_number_owners WHERE number = ?", (number,)).rowcount
+            conn.execute("DELETE FROM voice_numbers WHERE number = ?", (number,))
+        return removed > 0
+
+    def assigned_numbers(self) -> list[dict[str, Any]]:
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT o.number, o.tenant_id, n.script_id FROM voice_number_owners o "
+                "LEFT JOIN voice_numbers n ON n.number = o.number ORDER BY o.number"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def active_scripts(self) -> list[tuple[str, dict[str, Any]]]:
+        """(tenant, script) across tenants: for the Mini's own background work."""
+        with self._db() as conn:
+            rows = conn.execute("SELECT tenant_id, definition FROM voice_scripts WHERE active = 1").fetchall()
+        return [(row["tenant_id"], json.loads(row["definition"])) for row in rows]
 
     def script_by_id(self, tenant_id: str, script_id: str) -> tuple[int, dict[str, Any]] | None:
         with self._db() as conn:
@@ -378,6 +415,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE voice_sessions ADD COLUMN persona TEXT")
     if "confirming" not in columns:
         conn.execute("ALTER TABLE voice_sessions ADD COLUMN confirming TEXT")
+    # Numbers published before assignments existed stay with the tenant they
+    # already ring. Afterwards a route always has an owner, so this adds nothing.
+    conn.execute(
+        "INSERT OR IGNORE INTO voice_number_owners (number, tenant_id, assigned_at) "
+        "SELECT number, tenant_id, ? FROM voice_numbers",
+        (time.time(),),
+    )
+
+
+def _number_owner(conn: sqlite3.Connection, number: str) -> str | None:
+    row = conn.execute("SELECT tenant_id FROM voice_number_owners WHERE number = ?", (number,)).fetchone()
+    return row["tenant_id"] if row else None
 
 
 def _hash(token: str) -> str:

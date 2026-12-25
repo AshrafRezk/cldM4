@@ -18,9 +18,11 @@ TOKEN = "test-twilio-auth-token"
 BASE = "https://api.cloudiator.test"
 
 
-def unique_script():
+def unique_script(record=None):
     """The voice DB lives for the whole session, so each test owns its number."""
     number = "+2010" + str(uuid.uuid4().int)[:8]
+    if record is not None:
+        main.voice.store.assign_number(number, record.tenant_id)
     return intake(id="intake-" + uuid.uuid4().hex[:8], inbound_numbers=[number]), number
 
 
@@ -48,7 +50,7 @@ def voice_key(install_key):
 
 async def test_publish_call_commit_ack(make_client, voice_key):
     record, headers = voice_key
-    script, number = unique_script()
+    script, number = unique_script(record)
     call_sid = "CA" + uuid.uuid4().hex
     call = {"CallSid": call_sid, "From": "+201112223333", "To": number}
 
@@ -105,6 +107,7 @@ async def test_publish_call_commit_ack(make_client, voice_key):
 
 async def test_bad_signature_is_403_and_never_twiml(make_client):
     script, number = unique_script()
+    main.voice.store.assign_number(number, "tenant-x")
     main.voice.store.upsert_script("tenant-x", validate_script(script))
     async with make_client() as client:
         response = await twilio(
@@ -134,9 +137,9 @@ async def test_signature_covers_the_query_string(make_client):
 
 
 async def test_tenant_b_cannot_see_tenant_a_sessions(make_client, install_key):
-    _a, headers_a = install_key(capabilities=["voice"])
+    record_a, headers_a = install_key(capabilities=["voice"])
     _b, headers_b = install_key(capabilities=["voice"])
-    script, number = unique_script()
+    script, number = unique_script(record_a)
     call_sid = "CA" + uuid.uuid4().hex
     async with make_client(headers_a) as client:
         assert (await client.post("/v1/voice/scripts", json=script)).status_code == 200
@@ -165,8 +168,8 @@ async def test_voice_routes_need_the_voice_scope(make_client, install_key):
 
 
 async def test_bad_script_is_400_with_param(make_client, voice_key):
-    _record, headers = voice_key
-    script, _ = unique_script()
+    record, headers = voice_key
+    script, _ = unique_script(record)
     script["steps"][0]["next"] = "missing"
     async with make_client(headers) as client:
         response = await client.post("/v1/voice/scripts", json=script)
@@ -175,8 +178,8 @@ async def test_bad_script_is_400_with_param(make_client, voice_key):
 
 
 async def test_ack_before_ready_is_409(make_client, voice_key):
-    _record, headers = voice_key
-    script, number = unique_script()
+    record, headers = voice_key
+    script, number = unique_script(record)
     call_sid = "CA" + uuid.uuid4().hex
     async with make_client(headers) as client:
         await client.post("/v1/voice/scripts", json=script)

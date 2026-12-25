@@ -234,7 +234,10 @@ class JobRunner:
 
         async def run() -> dict[str, Any]:
             return await generate(
-                payload, settings=self.settings, artifacts=self.artifacts, scheduler=self.scheduler
+                payload,
+                settings=self.settings,
+                artifacts=self.artifacts.for_tenant(job["tenant_id"]),
+                scheduler=self.scheduler,
             )
 
         return await self.scheduler.run_exclusive("flux", run)

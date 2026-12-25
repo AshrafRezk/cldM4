@@ -108,9 +108,8 @@ def register_tool_routes(app: FastAPI, *, artifacts, runner, require_key) -> Non
     async def sign_artifact(
         artifact_id: str, request: Request, key=Depends(require_key())
     ) -> JSONResponse:
-        del key
         request.state.usage.tool = "artifact_sign"
-        url = artifacts.sign(artifact_id)
+        url = artifacts.for_tenant(key.tenant_id).sign(artifact_id)
         return JSONResponse(
             content={
                 "id": artifact_id,

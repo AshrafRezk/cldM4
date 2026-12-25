@@ -3,6 +3,9 @@
 The URL is the capability. A bad or expired signature is 404, never 403, so a
 guess does not confirm that an id exists. The resolved path has to stay inside
 ARTIFACT_DIR after realpath.
+
+Minting a new URL is the owner's: the file name carries a hash of the tenant
+that made it (`{id}.{owner}.png`), and `for_tenant(...)` signs only its own.
 """
 
 from __future__ import annotations
@@ -64,8 +67,14 @@ class ArtifactStore:
         if free is not None and free < floor:
             raise disk_full(free, floor)
 
-    def save(self, data: bytes, suffix: str) -> str:
-        """Write bytes and return the artifact id. Caller signs it separately."""
+    def for_tenant(self, tenant_id: str | None) -> "TenantArtifacts":
+        """What request code should hold: saves as, and signs only for, one tenant."""
+        return TenantArtifacts(self, tenant_id)
+
+    def save(self, data: bytes, suffix: str, *, tenant_id: str | None = None) -> str:
+        """Write bytes and return the artifact id. Caller signs it separately.
+
+        Without a tenant the file has no owner, so nobody can re-sign it."""
         self.assert_disk()
         self.ensure_root()
         if not suffix.startswith("."):
@@ -73,7 +82,8 @@ class ArtifactStore:
         if len(suffix) > 9 or not suffix[1:].isalnum():
             raise CloudiatorError(400, "invalid_request_error", "Unsupported artifact type.")
         artifact_id = uuid.uuid4().hex
-        path = (self.root / f"{artifact_id}{suffix.lower()}").resolve()
+        owner = f".{_owner(tenant_id)}" if tenant_id else ""
+        path = (self.root / f"{artifact_id}{owner}{suffix.lower()}").resolve()
         if path.parent != self.root.resolve():
             raise CloudiatorError(404, "not_found", "Artifact not found.")
         path.write_bytes(data)
@@ -87,6 +97,10 @@ class ArtifactStore:
         sig = _b64(self._mac(artifact_id, exp))
         base = self.settings.public_base_url.rstrip("/")
         return f"{base}/artifacts/{artifact_id}?exp={exp}&sig={sig}"
+
+    def owned_by(self, artifact_id: str, tenant_id: str | None) -> bool:
+        path = self._find(artifact_id)
+        return bool(tenant_id) and path is not None and path.name.split(".")[1:-1] == [_owner(tenant_id)]
 
     def verify(self, artifact_id: str, exp: str, sig: str) -> Path:
         """Return the file, or raise 404. Never 403."""
@@ -151,6 +165,26 @@ class ArtifactStore:
             and len(artifact_id) == 32
             and all(char in ID_ALPHABET for char in artifact_id)
         )
+
+
+class TenantArtifacts:
+    """One tenant's view of the store. Another tenant's id is a 404, like a missing one."""
+
+    def __init__(self, store: ArtifactStore, tenant_id: str | None) -> None:
+        self._store = store
+        self._tenant_id = tenant_id
+
+    def save(self, data: bytes, suffix: str) -> str:
+        return self._store.save(data, suffix, tenant_id=self._tenant_id)
+
+    def sign(self, artifact_id: str) -> str:
+        if not self._store.owned_by(artifact_id, self._tenant_id):
+            raise CloudiatorError(404, "not_found", "Artifact not found.")
+        return self._store.sign(artifact_id)
+
+
+def _owner(tenant_id: str) -> str:
+    return hashlib.sha256(tenant_id.encode("utf-8")).hexdigest()[:16]
 
 
 def content_headers(path: Path) -> dict[str, str]:

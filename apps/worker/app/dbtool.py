@@ -5,6 +5,9 @@
     python -m app.dbtool mint-key --tenant acme --name "Salesforce dev"
     python -m app.dbtool revoke-key <public_id>
     python -m app.dbtool list-keys
+    python -m app.dbtool assign-number --tenant acme +201000000001
+    python -m app.dbtool unassign-number +201000000001
+    python -m app.dbtool list-numbers
 
 Configuration comes from `~/Cloudiator/.env` (override with CLOUDIATOR_ENV_FILE)
 unless the variables are already in the environment, so these commands work in a
@@ -13,6 +16,10 @@ plain shell without sourcing anything first.
 Key minting lives here rather than behind an HTTP route on purpose: in v1 the
 only things that mint keys are this CLI and the Phase C dashboard talking to Neon
 directly, so there is no mint endpoint on the public surface to protect.
+
+Phone number assignments are the exception to "Neon": they live in VOICE_DB on
+the Mini, because a call must be answerable while Neon is down. Neon only turns
+the tenant slug into an id here.
 
 The plaintext key is printed **once**. Neon stores an argon2id hash and nothing
 that can reproduce it (PLAN.md §12).
@@ -38,6 +45,8 @@ from .auth import (
 from .config import get_settings, reset_settings_cache
 from .db import DatabaseUnavailable, Neon, pooled_endpoint
 from .openapi_filter import schema_dir
+from .voice.engine import E164
+from .voice.store import VoiceStore
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 NEON_SQL = REPO_ROOT / "infra" / "neon.sql"
@@ -226,6 +235,52 @@ async def _list_keys(db: Neon) -> int:
     return 0
 
 
+async def _tenant_slugs(db: Neon) -> dict[str, str]:
+    async def action(con):
+        return await con.fetch("SELECT id, slug, deleted_at FROM tenants")
+
+    rows = await db.run(action, statement_timeout_seconds=15.0)
+    return {str(row["id"]): row["slug"] + (" (deleted)" if row["deleted_at"] else "") for row in rows}
+
+
+async def _assign_number(db: Neon, store: VoiceStore, number: str, tenant: str) -> int:
+    if not E164.match(number):
+        print(f"{number!r} is not an E.164 number, e.g. +201000000001")
+        return 2
+    slugs = await _tenant_slugs(db)
+    tenant_id = next((key for key, slug in slugs.items() if slug == tenant), None)
+    if tenant_id is None:
+        # Never created here, unlike mint-key: a typo would park the number on nobody.
+        print(f"no tenant {tenant!r}")
+        return 1
+    holder = store.assign_number(number, tenant_id)
+    if holder != tenant_id:
+        print(f"{number} belongs to {slugs.get(holder, holder)}; run unassign-number first to move it")
+        return 1
+    print(f"{number} is assigned to {tenant}. It rings once they publish a script that lists it.")
+    return 0
+
+
+def _unassign_number(store: VoiceStore, number: str) -> int:
+    if not store.unassign_number(number):
+        print(f"{number} is not assigned")
+        return 1
+    print(f"{number} is free. New calls to it hang up until it is assigned and published again.")
+    return 0
+
+
+async def _list_numbers(db: Neon, store: VoiceStore) -> int:
+    rows = store.assigned_numbers()
+    if not rows:
+        print("no numbers")
+        return 0
+    slugs = await _tenant_slugs(db)
+    for row in rows:
+        tenant = slugs.get(row["tenant_id"], row["tenant_id"])
+        print(f"{row['number']:16}  {tenant:16}  {row['script_id'] or 'not published'}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.dbtool", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -255,6 +310,15 @@ def build_parser() -> argparse.ArgumentParser:
     revoke.add_argument("public_id")
 
     sub.add_parser("list-keys", help="list keys without secrets")
+
+    assign = sub.add_parser("assign-number", help="let a tenant publish scripts on an inbound number")
+    assign.add_argument("--tenant", required=True, help="tenant slug")
+    assign.add_argument("number", help="E.164, e.g. +201000000001")
+
+    unassign = sub.add_parser("unassign-number", help="take a number back; new calls to it hang up")
+    unassign.add_argument("number")
+
+    sub.add_parser("list-numbers", help="list assigned numbers and the script each one rings")
     return parser
 
 
@@ -288,6 +352,13 @@ async def _run(args: argparse.Namespace) -> int:
             return await _revoke_key(db, args.public_id)
         if args.command == "list-keys":
             return await _list_keys(db)
+        store = VoiceStore(settings.voice_db)
+        if args.command == "assign-number":
+            return await _assign_number(db, store, args.number, args.tenant)
+        if args.command == "unassign-number":
+            return _unassign_number(store, args.number)
+        if args.command == "list-numbers":
+            return await _list_numbers(db, store)
     except DatabaseUnavailable as exc:
         print(f"Neon is unreachable: {exc}", file=sys.stderr)
         return 3

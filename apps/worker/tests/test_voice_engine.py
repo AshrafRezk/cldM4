@@ -8,7 +8,7 @@ import uuid
 import pytest
 
 from app.voice.engine import ScriptInvalid, VoiceEngine, validate_script
-from app.voice.store import NumberTaken, VoiceStore
+from app.voice.store import NumberNotAssigned, VoiceStore
 from tests.voice_fixture import intake
 
 TO = "+201000000001"
@@ -17,6 +17,8 @@ TO = "+201000000001"
 @pytest.fixture()
 def engine(tmp_path):
     store = VoiceStore(str(tmp_path / "voice.db"))
+    for number in (TO, "+201000000002", "+201000000009"):
+        store.assign_number(number, "t1")
     return VoiceEngine(store, public_base_url="https://api.test", ttl_days=7)
 
 
@@ -145,7 +147,7 @@ def test_caller_text_is_xml_escaped(engine):
 
 def test_number_belongs_to_one_tenant(engine):
     publish(engine, tenant="t1")
-    with pytest.raises(NumberTaken):
+    with pytest.raises(NumberNotAssigned):
         publish(engine, tenant="t2")
 
 

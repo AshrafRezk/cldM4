@@ -63,7 +63,7 @@ Apex synchronous heap is ~6 MB. A large response body throws before your JSON is
 
 - The worker enforces `max_response_bytes` (default 1 MB) on keys with `force_no_stream`. Beyond that it returns an artifact URL plus a truncated preview.
 - Charts, images, and PDFs are **always** artifact URLs. Never base64.
-- **Store the artifact id, not the signed URL.** Signed URLs expire (default 15 minutes). A Flow that writes `result.url` onto a Case produces a dead link by the time anyone opens it. Store the id and call `POST /v1/artifacts/{id}/sign` when you need a fresh URL, within the artifact's retention window.
+- **Store the artifact id, not the signed URL.** Signed URLs expire (default 15 minutes). A Flow that writes `result.url` onto a Case produces a dead link by the time anyone opens it. Store the id and call `POST /v1/artifacts/{id}/sign` when you need a fresh URL, within the artifact's retention window. Any key of the tenant that made the artifact can re-sign it; for another tenant's key it is a 404.
 
 ## Uploading files from Apex
 

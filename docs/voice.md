@@ -118,7 +118,7 @@ session status: committed
 
 | Route | Auth | Notes |
 | --- | --- | --- |
-| `POST /v1/voice/scripts` | Bearer + `voice` | Body is the script JSON, or `{"definition": "<script JSON as a string>"}` (what Apex sends). Returns `{id, version, updated_at}`. A number already routed to **another tenant** is `409 number_in_use`. Within one tenant the latest publish owns the number |
+| `POST /v1/voice/scripts` | Bearer + `voice` | Body is the script JSON, or `{"definition": "<script JSON as a string>"}` (what Apex sends). Returns `{id, version, updated_at}`. Every number in `inbound_numbers` must have been assigned to this tenant by the operator ([below](#phone-numbers)); otherwise `409 number_not_assigned` and nothing is published. The answer is the same whether the number is free or another tenant's. Within one tenant the latest publish owns the number |
 | `GET /v1/voice/scripts` | Bearer + `voice` | `{object: "list", data: [...]}` |
 | `GET /v1/voice/sessions[?status=]` | Bearer + `voice` | newest 50, this tenant only |
 | `GET /v1/voice/sessions/{id}` | Bearer + `voice` | another tenant's session is 404 |
@@ -167,7 +167,7 @@ The Salesforce routes are in the `?target=salesforce` OpenAPI (3.0.3, no composi
 
 Rules the worker enforces on publish (400 with `param` pointing at the problem):
 
-- `id`: letters, digits, `-`, `_`, up to 80. `inbound_numbers`: E.164.
+- `id`: letters, digits, `-`, `_`, up to 80. `inbound_numbers`: E.164, each one assigned to this tenant (`409`, not `400`).
 - 1–50 steps, unique `key`s (identifiers; `transcript`, `from`, `to`, `call_sid` are reserved). `next` must name a step or be `null`; loops are rejected.
 - `timeout` 1–60 s (default 5), `max_attempts` 1–5 (default 2), `on_fail` `continue` (store empty, move on) or `hangup` (speak `fail_say` or a default, hang up, session `abandoned`).
 - `language` is passed to both `<Say>` and `<Gather>` (default `en-US`). `voice` is any Twilio voice name; omit it for Twilio's default.
@@ -178,7 +178,7 @@ Templates: `{{step_key}}` → the trimmed answer (empty if none). `{{transcript}
 ## Operator steps
 
 1. `~/Cloudiator/.env`: set `TWILIO_AUTH_TOKEN` (Twilio Console → Account → Auth Token). Optional: `VOICE_DB`, `VOICE_SESSION_TTL_DAYS`. `chmod 600`, restart the worker LaunchAgent. Never commit the token.
-2. Twilio number → Voice configuration → "A call comes in": Webhook, `POST https://api.cloudiator.org/v1/voice/twilio/inbound`. The gather URL comes back inside TwiML; nothing else to configure.
+2. Assign the number to the customer, on the Mini ([Phone numbers](#phone-numbers)). Then in Twilio: number → Voice configuration → "A call comes in": Webhook, `POST https://api.cloudiator.org/v1/voice/twilio/inbound`. The gather URL comes back inside TwiML; nothing else to configure.
 3. Cloudflare: Bot Fight Mode / Browser Integrity Check must not challenge `api.cloudiator.org` — Twilio, like Apex, fails on an HTML interstitial ([operator-checklist.md](operator-checklist.md) §2).
 4. Mint a key with `voice` (preset `voice_intake` = `chat` + `voice`; `salesforce_engineer` now includes `voice`).
 5. Deploy [`salesforce/voice`](../salesforce/voice/README.md), publish a script, place a call, check `GET /v1/voice/sessions?status=ready_to_commit`, run the Commit action, confirm the Lead and Task, confirm the session shows `committed`.
@@ -196,6 +196,25 @@ r = httpx.post(url, data=form, headers={"X-Twilio-Signature": compute_signature(
 print(r.status_code, r.text[:300])
 PY
 ```
+
+## Phone numbers
+
+A tenant can only publish on a number the operator has given it. Otherwise whoever published a number first would get its callers. On the Mini, no restart needed:
+
+```bash
+cd apps/worker
+.venv/bin/python -m app.dbtool assign-number --tenant acme +201000000001
+.venv/bin/python -m app.dbtool list-numbers
+.venv/bin/python -m app.dbtool unassign-number +201000000001
+```
+
+- The tenant is its slug, and must already exist (`mint-key` creates it). The number rings once that tenant publishes a script listing it.
+- `list-numbers` shows each number, its tenant, and the script it rings, or `not published`.
+- To move a number, run `unassign-number`, then `assign-number` with the new tenant. From the unassign on, new calls hang up until the new tenant publishes. A call in progress carries on.
+- The old tenant's script still lists the number, so its next publish is refused until the number is removed from the script.
+- Deleting a tenant in the console does not free its numbers; `list-numbers` marks it `(deleted)`.
+- Assignments live in `VOICE_DB` on the Mini, so a call never waits for Neon. Only these commands need Neon, to turn the slug into an id.
+- **Upgrading:** numbers already published are assigned to the tenant they ring today, at the first start. Run `list-numbers` once afterwards and check each one is right.
 
 ## Privacy and retention
 
