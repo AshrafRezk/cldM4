@@ -68,6 +68,9 @@ cd apps/worker
 .venv/bin/python -m app.dbtool revoke-key <public_id>
 ```
 
+Inbound phone numbers are assigned with the same CLI (`assign-number`,
+`unassign-number`, `list-numbers`): `docs/voice.md`, Phone numbers.
+
 The CLI reads `~/Cloudiator/.env` itself (override with `CLOUDIATOR_ENV_FILE`)
 for anything the shell has not already set, so there is nothing to source first.
 Do not `source` that file in zsh: `NOMINATIM_USER_AGENT=Cloudiator/0.1 (email)`

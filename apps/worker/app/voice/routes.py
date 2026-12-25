@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, Response
 from ..errors import CloudiatorError, not_supported
 from .crm import transcript_text
 from .engine import ScriptInvalid, VoiceEngine, languages_of, validate_script
-from .store import NumberTaken, iso
+from .store import NumberNotAssigned, iso
 
 SALESFORCE_ID = re.compile(r"^[A-Za-z0-9]{15}([A-Za-z0-9]{3})?$")
 SESSION_STATUSES = {"in_progress", "refining", "ready_to_commit", "committed", "abandoned"}
@@ -44,16 +44,16 @@ def register_voice_routes(app: FastAPI, *, engine: VoiceEngine, audio, assistant
         request.state.usage.tool = "voice_publish"
         try:
             result = store.upsert_script(key.tenant_id, script)
-        except NumberTaken as exc:
+        except NumberNotAssigned as exc:
             raise CloudiatorError(
                 409,
-                "number_in_use",
-                f"{exc} already answers for another tenant.",
+                "number_not_assigned",
+                f"{exc} is not assigned to you on this appliance. Ask its operator to assign it.",
                 param="inbound_numbers",
             ) from exc
         # Natural audio for every fixed line renders in the background; calls
         # use macOS voices until it lands.
-        result["audio_rendering"] = audio.schedule(script)
+        result["audio_rendering"] = audio.schedule(script, key.tenant_id)
         return JSONResponse(content=result)
 
     @app.get("/v1/voice/scripts/{script_id}/audio")
@@ -69,7 +69,7 @@ def register_voice_routes(app: FastAPI, *, engine: VoiceEngine, audio, assistant
                 "lines": lines,
                 "ready": sum(1 for l in lines if l["source"] != "fallback"),
                 "total": len(lines),
-                "last_error": audio.last_error,
+                "last_error": audio.last_errors.get(key.tenant_id),
             }
         )
 

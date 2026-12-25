@@ -11,10 +11,10 @@ from app.artifacts import _b64
 
 async def test_expired_tampered_and_traversal_are_404(make_client, install_key):
     store = main.artifacts
-    artifact_id = store.save(b"hello", ".txt")
+    record, headers = install_key()
+    artifact_id = store.save(b"hello", ".txt", tenant_id=record.tenant_id)
     good = store.sign(artifact_id)
     path = good.removeprefix(main.settings.public_base_url)
-    _record, headers = install_key()
 
     async with make_client(headers) as client:
         ok = await client.get(path)

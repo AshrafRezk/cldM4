@@ -204,7 +204,7 @@ async def lifespan(app: FastAPI):
     # Scripts published before a voice engine (or a speaker) existed still get
     # natural audio; lines that already have a clip are skipped.
     try:
-        queued = sum(voice_audio.schedule(script) for script in voice.store.active_scripts())
+        queued = sum(voice_audio.schedule(script, tenant) for tenant, script in voice.store.active_scripts())
         if queued:
             log.info("voice: %d script lines queued for rendering", queued)
     except Exception as exc:  # noqa: BLE001
@@ -549,7 +549,7 @@ async def chat_completions(
         payload["research"] = research_bundle
     if key.force_no_stream:
         payload = enforce_max_response_bytes(
-            payload, max_bytes=key.max_response_bytes, artifacts=artifacts
+            payload, max_bytes=key.max_response_bytes, artifacts=artifacts.for_tenant(key.tenant_id)
         )
     response = JSONResponse(content=payload)
     response.headers["x-cloudiator-tool-iterations"] = str(iterations)

@@ -112,7 +112,7 @@ def engine(monkeypatch):
     def _use(name, **extra):
         settings = dataclasses.replace(main.settings, voice_tts_engine=name, **extra)
         monkeypatch.setattr(main.voice_audio, "settings", settings)
-        monkeypatch.setattr(main.voice_audio, "schedule", lambda script: 0)
+        monkeypatch.setattr(main.voice_audio, "schedule", lambda script, tenant_id: 0)
         return main.voice_audio
 
     return _use

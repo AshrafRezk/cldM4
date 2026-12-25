@@ -112,7 +112,8 @@ class VoiceAudio:
         self.root = Path(os.path.expanduser(settings.voice_audio_dir))
         self.queue: asyncio.Queue[list[dict[str, str]]] = asyncio.Queue()
         self._task: asyncio.Task | None = None
-        self.last_error: str | None = None
+        # Per tenant: a render error can quote the script's voice or text.
+        self.last_errors: dict[str | None, str] = {}
 
     # Engine and voices -------------------------------------------------------
 
@@ -314,7 +315,7 @@ class VoiceAudio:
     def enabled(self) -> bool:
         return self.engine != "say"
 
-    def schedule(self, script: Mapping[str, Any]) -> int:
+    def schedule(self, script: Mapping[str, Any], tenant_id: str | None = None) -> int:
         """Queue the lines that have no clip yet. Returns how many."""
         if not self.enabled():
             return 0
@@ -326,7 +327,7 @@ class VoiceAudio:
         people = {p["id"]: i for i, p in enumerate(script.get("personas") or [])}
         langs = {lang: i for i, lang in enumerate(languages_of(script))}
         missing = sorted(
-            (line for line in self.lines(script)
+            ({**line, "tenant_id": tenant_id} for line in self.lines(script)
              if not self.rendered_path(line["speaker"], line["language"], line["spoken"]).is_file()),
             key=lambda line: (people.get(line.get("persona"), 0), langs.get(line["language"], 0),
                               order.get(line["key"], 99)),
@@ -343,13 +344,14 @@ class VoiceAudio:
     async def _run(self) -> None:
         while not self.queue.empty():
             batch = self.queue.get_nowait()
+            tenant_id = batch[0]["tenant_id"]  # a batch is one script's lines
             pending = [l for l in batch if not self.rendered_path(l["speaker"], l["language"], l["spoken"]).is_file()]
             if pending:
                 try:
                     await self._render(pending)
-                    self.last_error = None
+                    self.last_errors.pop(tenant_id, None)
                 except Exception as exc:  # noqa: BLE001
-                    self.last_error = str(exc)[:300]
+                    self.last_errors[tenant_id] = str(exc)[:300]
                     log.error("voice render failed: %s", exc)
 
     async def _render(self, lines: Iterable[dict[str, str]]) -> None:

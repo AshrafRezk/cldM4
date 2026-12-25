@@ -139,12 +139,12 @@ class ToolRunner:
         self.scheduler = scheduler
         self.research = research
 
-    def _call_kwargs(self, spec: ToolSpec, extra: dict[str, Any]) -> dict[str, Any]:
+    def _call_kwargs(self, spec: ToolSpec, key: KeyRecord, extra: dict[str, Any]) -> dict[str, Any]:
         params = inspect.signature(spec.run).parameters
         available = {
             "maps": self.maps,
             "settings": self.settings,
-            "artifacts": self.artifacts,
+            "artifacts": self.artifacts.for_tenant(key.tenant_id) if self.artifacts else None,
             "scheduler": self.scheduler,
             "research": self.research,
             **extra,
@@ -166,7 +166,7 @@ class ToolRunner:
         try:
             require_capability(key, spec.capability)
             result = await asyncio.wait_for(
-                spec.run(arguments, **self._call_kwargs(spec, extra)),
+                spec.run(arguments, **self._call_kwargs(spec, key, extra)),
                 timeout=spec.timeout_seconds,
             )
         except asyncio.TimeoutError:
