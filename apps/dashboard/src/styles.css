@@ -182,8 +182,6 @@ a.btn-primary {
   color: #fecdd3;
 }
 .btn-sm { padding: 0.4rem 0.8rem; font-size: 0.88rem; }
-.btn-lg { padding: 0.85rem 1.35rem; font-size: 1.02rem; }
-.btn-magnetic { transform: translate3d(var(--tx, 0), var(--ty, 0), 0); }
 
 input, select, textarea {
   background: rgba(7, 11, 16, 0.72);
@@ -199,7 +197,6 @@ input:focus, select:focus, textarea:focus {
 }
 
 .shell { max-width: 1120px; margin: 0 auto; padding: 1.5rem 1.25rem 5rem; }
-.landing main { max-width: 1120px; margin: 0 auto; padding: 2.4rem 1.25rem 4rem; }
 
 .kicker {
   margin: 0 0 0.55rem;
@@ -209,88 +206,13 @@ input:focus, select:focus, textarea:focus {
   font-size: 0.72rem;
   font-weight: 600;
 }
-.display {
-  font-family: Syne, Outfit, sans-serif;
-  font-weight: 800;
-  font-size: clamp(2.6rem, 7vw, 5.4rem);
-  line-height: 0.95;
-  letter-spacing: -0.055em;
-  margin: 0 0 1.1rem;
-}
-.display span {
-  display: block;
-  background: linear-gradient(120deg, var(--ink) 20%, var(--accent) 70%, var(--accent-2));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-.lede {
-  max-width: 38rem;
-  font-size: 1.12rem;
-  line-height: 1.55;
-  color: var(--muted);
-}
-.lede code { color: var(--accent); }
 
-.hero {
-  position: relative;
-  padding: 2.2rem 0 1rem;
-  min-height: 72vh;
-  display: grid;
-  align-content: center;
-}
-.hero-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1.6rem; }
-.hero-stage {
-  position: absolute;
-  right: 2%;
-  top: 8%;
-  width: min(340px, 38vw);
-  aspect-ratio: 1;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-}
-.orbit-ring {
-  position: absolute;
-  inset: 8%;
-  border: 1px dashed rgba(94, 234, 212, 0.28);
-  border-radius: 50%;
-  animation: orbit 20s linear infinite;
-}
-.orbit-ring.delay {
-  inset: 0;
-  border-color: rgba(129, 140, 248, 0.22);
-  animation-duration: 32s;
-  animation-direction: reverse;
-}
-
-.reveal { animation: rise 0.8s var(--ease) both; }
-.d1 { animation-delay: 0.04s; }
-.d2 { animation-delay: 0.1s; }
-.d3 { animation-delay: 0.18s; }
-.d4 { animation-delay: 0.26s; }
-.d5 { animation-delay: 0.32s; }
-.d6 { animation-delay: 0.4s; }
 @keyframes rise {
   from { opacity: 0; transform: translateY(18px); }
   to { opacity: 1; transform: none; }
 }
 
-.proof {
-  list-style: none;
-  margin: 0 0 2.5rem;
-  padding: 1rem 0;
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 1rem;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-}
-.proof li { display: flex; flex-direction: column; gap: 0.2rem; }
-.proof-label { color: var(--muted); font-size: 0.78rem; letter-spacing: 0.06em; text-transform: uppercase; }
-.proof strong { font-size: 1.05rem; }
-
-.pillars, .how-grid, .console-grid, .grid {
+.console-grid, .grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 1rem;
@@ -298,24 +220,10 @@ input:focus, select:focus, textarea:focus {
 }
 .console-grid, .grid { grid-template-columns: 1fr 1.2fr; }
 
-.section-head { margin-bottom: 1.1rem; }
-.section-head h2, .honesty h2, .access h1 {
+.access h1 {
   font-family: Syne, Outfit, sans-serif;
   letter-spacing: -0.04em;
   margin: 0 0 0.5rem;
-}
-.how-grid {
-  grid-template-columns: repeat(3, 1fr);
-  list-style: none;
-  padding: 0;
-}
-.step-n {
-  display: block;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
-  color: var(--accent);
-  font-size: 1.05rem;
-  letter-spacing: 0.08em;
-  margin-bottom: 0.5rem;
 }
 
 .card {
@@ -514,26 +422,12 @@ legend {
   margin: 0 0 0.35rem;
 }
 
-.site-foot {
-  display: flex;
-  gap: 1rem;
-  align-items: center;
-  justify-content: space-between;
-  padding: 1.4rem 0 0;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 0.88rem;
-}
-
 ::view-transition-old(root),
 ::view-transition-new(root) { animation-duration: 0.32s; }
 
 @media (max-width: 900px) {
-  .hero-stage { position: relative; right: auto; top: auto; width: 180px; margin: 1.6rem 0 0; }
-  .hero { min-height: 0; }
-  .proof, .pillars, .how-grid, .console-grid, .grid { grid-template-columns: 1fr; }
+  .console-grid, .grid { grid-template-columns: 1fr; }
   .nav { padding: 0 0.9rem; }
-  .site-foot { flex-direction: column; align-items: flex-start; }
   fieldset { grid-template-columns: 1fr; }
   .revoke { grid-template-columns: 1fr; }
 }
@@ -548,5 +442,4 @@ legend {
 
 @media (max-width: 640px) {
   .nav-links { display: none; }
-  .display { font-size: 2.4rem; }
 }
