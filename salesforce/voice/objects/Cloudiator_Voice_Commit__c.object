@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomObject xmlns="http://soap.sforce.com/2006/04/metadata">
+    <label>Cloudiator Voice Commit</label>
+    <pluralLabel>Cloudiator Voice Commits</pluralLabel>
+    <description>One row per voice call already written to this org, saved in the same transaction as its records. Stops a call that Cloudiator offers again from being inserted twice. Written only by CloudiatorVoiceCommit; deleting a row removes that protection for its call.</description>
+    <nameField>
+        <label>Commit Number</label>
+        <type>AutoNumber</type>
+        <displayFormat>VC-{000000}</displayFormat>
+    </nameField>
+    <deploymentStatus>Deployed</deploymentStatus>
+    <sharingModel>Read</sharingModel>
+    <enableActivities>false</enableActivities>
+    <enableReports>true</enableReports>
+    <enableSearch>false</enableSearch>
+    <fields>
+        <fullName>Session_Id__c</fullName>
+        <label>Session Id</label>
+        <description>The voice session id on the appliance. Unique: a second commit of the same call fails here, before any record is created.</description>
+        <type>Text</type>
+        <length>80</length>
+        <externalId>true</externalId>
+        <unique>true</unique>
+        <caseSensitive>true</caseSensitive>
+        <required>true</required>
+    </fields>
+    <fields>
+        <fullName>Record_Ids__c</fullName>
+        <label>Record Ids</label>
+        <description>JSON map of object name to the record id created for this call. Sent again, unchanged, whenever the call is acked again.</description>
+        <type>LongTextArea</type>
+        <length>4000</length>
+        <visibleLines>4</visibleLines>
+    </fields>
+</CustomObject>

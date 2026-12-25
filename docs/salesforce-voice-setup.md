@@ -22,6 +22,7 @@ Placeholders used below: Script Id **`client-psp`**, company **Your Company**. U
 | `Cloudiator_Voice_Script__c` | One call flow: languages, greeting, closing, variables, personas, CRM mapping, beep, hold music |
 | `Cloudiator_Voice_Question__c` | Child of the script: one question each, mapped to a field; optional read-back, routes, announcements |
 | `Cloudiator_Voice_FAQ__c` | Child of the script: pre-written answers for questions callers ask mid-call |
+| `Cloudiator_Voice_Commit__c` | One row per call already written to the org: unique session id and the record ids it created. Stops a call from being inserted twice |
 | `CloudiatorVoicePublish` | Invocable **Publish Cloudiator voice script** |
 | `CloudiatorVoiceCommit` | Invocable **Commit Cloudiator voice sessions**: creates records from finished calls and acks them |
 | `CloudiatorVoiceCommitJob` | Schedules the commit every 15 minutes |
@@ -29,7 +30,7 @@ Placeholders used below: Script Id **`client-psp`**, company **Your Company**. U
 | `CloudiatorVoiceScriptBuilder`, `CloudiatorVoiceRecordings`, `CloudiatorVoice` | Builds the script JSON, uploads staff recordings, callout helper |
 | `CloudiatorVoiceTest`, `CloudiatorVoiceCommitJobTest` | Tests with mocked callouts |
 | `CloudiatorCall` (Visualforce) + `Cloudiator_Call_Link` (Custom Label) | Call button page |
-| `Cloudiator_Voice` (permission set) | Object/field access, the actions, the page |
+| `Cloudiator_Voice` (permission set) | Object/field access (read-only on `Cloudiator_Voice_Commit__c`), the actions, the page |
 
 The Apex has unit tests with mocked callouts. **Deploy to a sandbox first.**
 
@@ -83,6 +84,18 @@ sf org login web --alias my-sandbox
 ```bash
 sf project deploy start --metadata-dir salesforce/voice --target-org my-sandbox --test-level RunSpecifiedTests --tests CloudiatorVoiceTest CloudiatorVoiceCommitJobTest
 ```
+
+**Upgrading an org that already commits calls** from a version without `Cloudiator_Voice_Commit__c`: the org has no record of the calls it committed before, so they are not protected. Before deploying:
+
+1. Delete the four scheduled jobs (stage 6) and let running commit and ack jobs finish.
+2. List the waiting calls (stage 7, step 3). If one already has its records in the org, its ack failed: ack it by hand with the existing ids, or the next run inserts them again.
+
+```apex
+CloudiatorVoice.send('POST', '/v1/voice/sessions/<session id>/ack', new Map<String, Object>{
+    'record_ids' => new Map<String, Object>{ 'Contact' => '003…', 'Case' => '500…' } });
+```
+
+3. Deploy, then schedule the job again.
 
 Assign the **Cloudiator Voice** permission set to the admins who edit and publish scripts.
 
@@ -184,7 +197,13 @@ As a user with **Cloudiator API Access** (stage 1c) and create rights on Contact
 CloudiatorVoiceCommitJob.scheduleEvery15Minutes();
 ```
 
-Each run lists finished calls (up to 10), inserts the Contact, then the Case with `ContactId` set, using that user's permissions (USER_MODE), then acks each call to Cloudiator so it is not inserted twice. Remove the schedule with Setup → Scheduled Jobs (`Cloudiator voice commit :0/15/30/45`).
+Each run lists finished calls (up to 10), inserts the Contact, then the Case with `ContactId` set, using that user's permissions (USER_MODE), then acks each call to Cloudiator. Remove the schedule with Setup → Scheduled Jobs (`Cloudiator voice commit :0/15/30/45`).
+
+**A call is written once, even if it is offered again.** The session id and the new record ids are saved in `Cloudiator_Voice_Commit__c` in the same transaction as the records. If an ack fails, or Cloudiator offers old calls again after its database is restored from a backup, the next run inserts nothing for those calls and sends the original record ids again. One failed ack does not stop the others.
+
+- Do not delete `Cloudiator_Voice_Commit__c` rows. Without its row, a call that is offered again is inserted again.
+- Calls committed before this object existed have no row (see "Upgrading" in stage 2).
+- The scheduling user needs no extra permission for this object: the commit reads and writes it in system mode. Contacts and Cases still use that user's own permissions.
 
 Low-volume alternative without code: Setup → Flows → New → **Schedule-Triggered Flow**, Frequency **Daily**, one **Action** element → **Commit Cloudiator voice sessions** with `sessionId` left empty.
 
@@ -208,7 +227,7 @@ System.debug(JSON.serializePretty(
     CloudiatorVoiceCommit.commitSessions(new List<CloudiatorVoiceCommit.Request>{ new CloudiatorVoiceCommit.Request() })));
 ```
 
-5. Confirm a new Contact (name, mobile) and a Case linked to it (Origin Phone, Status New, Subject, transcript in Description). After the queued ack job runs, the session shows `committed`.
+5. Confirm a new Contact (name, mobile) and a Case linked to it (Origin Phone, Status New, Subject, transcript in Description). After the queued ack job runs, the session shows `committed`. Cloudiator Voice Commits has one new row with the session id and both record ids.
 
 ---
 
@@ -223,6 +242,8 @@ System.debug(JSON.serializePretty(
 | Publish error "must look like Object.Field" | Target Field, Transcript Field, Fixed Values and Record Links use API names, e.g. `Case.Subject` |
 | Call button shows "Preparing voice… n/22" | Normal for a few minutes after a publish |
 | Commit inserted nothing | No calls finished yet, or the running user cannot create Contact/Case (debug log shows the USER_MODE error) |
+| Setup → Apex Jobs shows `AckJob` as Failed, "n of m acks failed" | The records are in the org; only the ack is missing. The next scheduled run sends it again. If it keeps failing, the message has the reason and `X-Request-Id` |
+| Commit error `DUPLICATE_VALUE` on `Session_Id__c` | Two runs took the same call at once; the other one wrote it. Nothing was duplicated |
 | "You have uncommitted work pending" | Call the actions from a fresh transaction (Flow action, Queueable), not after DML in the same one |
 
 ---

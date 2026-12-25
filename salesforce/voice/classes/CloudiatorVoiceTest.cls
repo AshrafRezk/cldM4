@@ -21,6 +21,8 @@ private class CloudiatorVoiceTest {
 
     private class Mock implements HttpCalloutMock {
         public List<String> calls = new List<String>();
+        public List<String> ackBodies = new List<String>();
+        public Set<String> failingAcks = new Set<String>();
 
         public HttpResponse respond(HttpRequest req) {
             calls.add(req.getMethod() + ' ' + req.getEndpoint());
@@ -35,7 +37,14 @@ private class CloudiatorVoiceTest {
                     'data' => new List<Object>{ session() }
                 }));
             } else if (url.endsWith('/ack')) {
-                res.setBody('{"id":"s1","status":"committed"}');
+                ackBodies.add(req.getBody());
+                String sessionId = url.substringBetween('/sessions/', '/ack');
+                if (failingAcks.contains(sessionId)) {
+                    res.setStatusCode(503);
+                    res.setBody('{"error":{"message":"no ack for ' + sessionId + '"}}');
+                } else {
+                    res.setBody('{"id":"' + sessionId + '","status":"committed"}');
+                }
             } else {
                 res.setBody(JSON.serialize(session()));
             }
@@ -109,6 +118,138 @@ private class CloudiatorVoiceTest {
             System.assert(false, 'expected a failure');
         } catch (CloudiatorVoice.CalloutFailure e) {
             System.assert(e.getMessage().contains('Lead.Id'));
+        }
+    }
+
+    /** A ready session whose caller differs, so an org's Lead duplicate rule stays out of the test. */
+    private static Map<String, Object> session(String id, String lastName, String phone) {
+        return new Map<String, Object>{
+            'id' => id, 'status' => 'ready_to_commit',
+            'commit_json' => COMMIT_JSON.replace('Sara Ahmed', lastName).replace('01012345678', phone)
+        };
+    }
+
+    /** What an earlier run did: records and ledger rows, with the acks still to send. */
+    private static Map<String, Map<String, String>> earlierRun(List<Map<String, Object>> sessions) {
+        List<CloudiatorVoiceCommit.Result> results = new List<CloudiatorVoiceCommit.Result>();
+        Map<String, Map<String, String>> acks = CloudiatorVoiceCommit.commitRecords(sessions, results);
+        for (CloudiatorVoiceCommit.Result r : results) {
+            System.assertEquals(null, r.error, r.error);
+        }
+        return acks;
+    }
+
+    private static Map<String, Object> ackedIds(String ackBody) {
+        return (Map<String, Object>) ((Map<String, Object>) JSON.deserializeUntyped(ackBody)).get('record_ids');
+    }
+
+    @IsTest
+    static void repeatedSessionInsertsNothingAndAcksTheOriginalIds() {
+        earlierRun(new List<Map<String, Object>>{ session() });
+        Id leadId = [SELECT Id FROM Lead].Id;
+        Id taskId = [SELECT Id FROM Task].Id;
+
+        // The Mini offers s1 again, as it does after an older voice.db is restored.
+        Mock mock = new Mock();
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        List<CloudiatorVoiceCommit.Result> results =
+            CloudiatorVoiceCommit.commitSessions(new List<CloudiatorVoiceCommit.Request>());
+        Test.stopTest();
+
+        System.assertEquals(1, results.size());
+        System.assertEquals(null, results[0].error, results[0].error);
+        System.assertEquals(leadId, [SELECT Id FROM Lead].Id, 'no second Lead');
+        System.assertEquals(taskId, [SELECT Id FROM Task].Id, 'no second Task');
+        System.assertEquals(1, [SELECT COUNT() FROM Cloudiator_Voice_Commit__c WHERE Session_Id__c = 's1']);
+        System.assertEquals(1, mock.ackBodies.size(), 'acked again: ' + mock.calls);
+        Map<String, Object> ids = ackedIds(mock.ackBodies[0]);
+        System.assertEquals(leadId, (Id) (String) ids.get('Lead'));
+        System.assertEquals(taskId, (Id) (String) ids.get('Task'));
+    }
+
+    @IsTest
+    static void failedAckIsRetriedWithTheSameIds() {
+        Map<String, Map<String, String>> acks = earlierRun(new List<Map<String, Object>>{ session() });
+
+        Mock mock = new Mock();
+        mock.failingAcks.add('s1');
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        String failure;
+        try {
+            new CloudiatorVoiceCommit.AckJob(acks).execute(null);
+        } catch (CloudiatorVoice.CalloutFailure e) {
+            failure = e.getMessage();
+        }
+        System.assert(failure != null && failure.contains('no ack for s1'), 'the job must show the failure: ' + failure);
+
+        // Not acked, so the next run is offered s1 again. The Mini is back.
+        mock.failingAcks.clear();
+        List<CloudiatorVoiceCommit.Result> results =
+            CloudiatorVoiceCommit.commitSessions(new List<CloudiatorVoiceCommit.Request>());
+        Test.stopTest();
+
+        System.assertEquals(null, results[0].error, results[0].error);
+        System.assertEquals(1, [SELECT COUNT() FROM Lead]);
+        System.assertEquals(1, [SELECT COUNT() FROM Task]);
+        System.assertEquals(2, mock.ackBodies.size(), 'one failed ack, one retry: ' + mock.calls);
+        System.assertEquals(ackedIds(mock.ackBodies[0]), ackedIds(mock.ackBodies[1]));
+    }
+
+    @IsTest
+    static void oneFailingAckDoesNotBlockTheOthers() {
+        Map<String, Map<String, String>> acks = earlierRun(new List<Map<String, Object>>{
+            session('s1', 'Sara Ahmed', '01012345678'),
+            session('s2', 'Omar Fathy', '01198765432'),
+            session('s3', 'Nour Hassan', '01255501234')
+        });
+        System.assertEquals(3, acks.size());
+
+        Mock mock = new Mock();
+        mock.failingAcks.add('s2');
+        Test.setMock(HttpCalloutMock.class, mock);
+        Test.startTest();
+        String failure;
+        try {
+            new CloudiatorVoiceCommit.AckJob(acks).execute(null);
+        } catch (CloudiatorVoice.CalloutFailure e) {
+            failure = e.getMessage();
+        }
+        Test.stopTest();
+
+        System.assertEquals(3, mock.ackBodies.size(), 'every ack is tried: ' + mock.calls);
+        System.assert(failure != null && failure.startsWith('1 of 3 acks failed'), failure);
+        System.assert(failure.contains('no ack for s2'), failure);
+    }
+
+    @IsTest
+    static void failedInsertLeavesNoClaimSoTheSessionCanBeRetried() {
+        List<CloudiatorVoiceCommit.Result> results = new List<CloudiatorVoiceCommit.Result>();
+        Map<String, Map<String, String>> acks = CloudiatorVoiceCommit.commitRecords(
+            new List<Map<String, Object>>{
+                new Map<String, Object>{
+                    'id' => 'bad',
+                    'commit_json' => '{"records":[{"sobject":"Task","fields":{"WhoId":"{{Lead.Id}}"},"after":[]}]}'
+                },
+                session()
+            },
+            results
+        );
+        System.assert(results[0].error.contains('Lead.Id'), results[0].error);
+        System.assertEquals(null, results[1].error, results[1].error);
+        System.assertEquals(new Set<String>{ 's1' }, acks.keySet());
+        System.assertEquals('s1', [SELECT Session_Id__c FROM Cloudiator_Voice_Commit__c].Session_Id__c);
+    }
+
+    @IsTest
+    static void ledgerRefusesASecondRowForASession() {
+        earlierRun(new List<Map<String, Object>>{ session() });
+        try {
+            insert new Cloudiator_Voice_Commit__c(Session_Id__c = 's1');
+            System.assert(false, 'expected a duplicate error');
+        } catch (DmlException e) {
+            System.assertEquals(StatusCode.DUPLICATE_VALUE, e.getDmlType(0));
         }
     }
 
