@@ -8,11 +8,15 @@ public with sharing class CloudiatorVoice {
     public class CalloutFailure extends Exception {}
 
     public static Object send(String method, String path, Object body) {
+        return send(method, path, body, 120000);
+    }
+
+    public static Object send(String method, String path, Object body, Integer timeoutMs) {
         HttpRequest req = new HttpRequest();
         req.setEndpoint(NAMED_CREDENTIAL + path);
         req.setMethod(method);
         req.setHeader('Content-Type', 'application/json');
-        req.setTimeout(120000);
+        req.setTimeout(timeoutMs);
         if (body != null) {
             req.setBody(JSON.serialize(body));
         }

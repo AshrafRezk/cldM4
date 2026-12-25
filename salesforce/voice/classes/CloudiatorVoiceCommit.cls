@@ -6,9 +6,17 @@
  * the ack cannot happen inline. Inserts run in USER_MODE: CRUD and FLS of the
  * running user apply, and only sObjects named in the session's own
  * commit.records are ever touched.
+ *
+ * Safe to run twice on the same session: each one is claimed in
+ * Cloudiator_Voice_Commit__c (unique session id) in the same transaction as
+ * its records. A session offered again, after a failed ack or a restored
+ * voice.db, inserts nothing and gets its original record ids acked again.
  */
 public with sharing class CloudiatorVoiceCommit {
     public static final Integer MAX_SESSIONS = 10;
+    // Apex allows 120 s of callouts per transaction: 10 acks of 10 s fit, so an
+    // ack that hangs cannot use up the time of the others.
+    private static final Integer ACK_TIMEOUT_MS = 10000;
     private static final Pattern PARENT_ID = Pattern.compile('\\{\\{([A-Za-z][A-Za-z0-9_]*)\\.Id\\}\\}');
 
     public class Request {
@@ -27,25 +35,46 @@ public with sharing class CloudiatorVoiceCommit {
     public static List<Result> commitSessions(List<Request> requests) {
         List<Map<String, Object>> sessions = fetch(requests);
         List<Result> results = new List<Result>();
+        Map<String, Map<String, String>> acks = commitRecords(sessions, results);
+        if (!acks.isEmpty()) {
+            System.enqueueJob(new AckJob(acks));
+        }
+        return results;
+    }
+
+    /** DML only, no callouts. Fills results and returns the record ids to ack, by session id. */
+    @TestVisible
+    private static Map<String, Map<String, String>> commitRecords(
+        List<Map<String, Object>> sessions, List<Result> results
+    ) {
+        Ledger ledger = new Ledger();
+        Map<String, String> committed = ledger.find(sessions);
         Map<String, Map<String, String>> acks = new Map<String, Map<String, String>>();
         for (Map<String, Object> session : sessions) {
             Result r = new Result();
             r.sessionId = (String) session.get('id');
             Savepoint sp = Database.setSavepoint();
             try {
-                Map<String, String> ids = insertRecords((String) session.get('commit_json'));
-                r.recordIdsJson = JSON.serialize(ids);
-                acks.put(r.sessionId, ids);
+                if (!committed.containsKey(r.sessionId)) {
+                    // Claim first: if another run got here before us, the unique
+                    // session id fails this insert before any record exists. The
+                    // next run then finds that run's row and acks its ids.
+                    Cloudiator_Voice_Commit__c claim = ledger.claim(r.sessionId);
+                    String idsJson = JSON.serialize(insertRecords((String) session.get('commit_json')));
+                    ledger.complete(claim, idsJson);
+                    committed.put(r.sessionId, idsJson);
+                }
+                r.recordIdsJson = committed.get(r.sessionId);
+                acks.put(r.sessionId, (Map<String, String>) JSON.deserialize(
+                    r.recordIdsJson, Map<String, String>.class
+                ));
             } catch (Exception e) {
                 Database.rollback(sp);
                 r.error = e.getMessage();
             }
             results.add(r);
         }
-        if (!acks.isEmpty()) {
-            System.enqueueJob(new AckJob(acks));
-        }
-        return results;
+        return acks;
     }
 
     private static List<Map<String, Object>> fetch(List<Request> requests) {
@@ -152,13 +181,62 @@ public with sharing class CloudiatorVoiceCommit {
         }
 
         public void execute(QueueableContext context) {
+            List<String> failures = new List<String>();
             for (String sessionId : acks.keySet()) {
-                CloudiatorVoice.send(
-                    'POST',
-                    '/v1/voice/sessions/' + EncodingUtil.urlEncode(sessionId, 'UTF-8') + '/ack',
-                    new Map<String, Object>{ 'record_ids' => acks.get(sessionId) }
+                try {
+                    CloudiatorVoice.send(
+                        'POST',
+                        '/v1/voice/sessions/' + EncodingUtil.urlEncode(sessionId, 'UTF-8') + '/ack',
+                        new Map<String, Object>{ 'record_ids' => acks.get(sessionId) },
+                        ACK_TIMEOUT_MS
+                    );
+                } catch (Exception e) {
+                    failures.add(e.getMessage());
+                }
+            }
+            if (!failures.isEmpty()) {
+                // Every ack has been tried. Fail the job so Setup > Apex Jobs shows
+                // why; the next commit run acks these sessions again.
+                throw new CloudiatorVoice.CalloutFailure(
+                    failures.size() + ' of ' + acks.size() + ' acks failed: ' + String.join(failures, '; ')
                 );
             }
+        }
+    }
+
+    /**
+     * Which sessions this org already committed. System mode, without sharing:
+     * the duplicate check must not depend on what the running user may see.
+     * The CRM records themselves are still inserted in USER_MODE.
+     */
+    private without sharing class Ledger {
+        /** Session id -> record ids JSON, for the sessions already committed. */
+        public Map<String, String> find(List<Map<String, Object>> sessions) {
+            Set<String> ids = new Set<String>();
+            for (Map<String, Object> session : sessions) {
+                ids.add((String) session.get('id'));
+            }
+            Map<String, String> found = new Map<String, String>();
+            for (Cloudiator_Voice_Commit__c row : [
+                SELECT Session_Id__c, Record_Ids__c
+                FROM Cloudiator_Voice_Commit__c
+                WHERE Session_Id__c IN :ids
+                WITH SYSTEM_MODE
+            ]) {
+                found.put(row.Session_Id__c, row.Record_Ids__c);
+            }
+            return found;
+        }
+
+        public Cloudiator_Voice_Commit__c claim(String sessionId) {
+            Cloudiator_Voice_Commit__c row = new Cloudiator_Voice_Commit__c(Session_Id__c = sessionId);
+            Database.insert(row, AccessLevel.SYSTEM_MODE);
+            return row;
+        }
+
+        public void complete(Cloudiator_Voice_Commit__c row, String recordIdsJson) {
+            row.Record_Ids__c = recordIdsJson;
+            Database.update(row, AccessLevel.SYSTEM_MODE);
         }
     }
 }
